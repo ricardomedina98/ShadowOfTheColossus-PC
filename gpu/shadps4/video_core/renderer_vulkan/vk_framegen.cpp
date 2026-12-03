@@ -78,6 +78,27 @@ bool HasNvidiaGpu() {
     }
     return found;
 }
+#else
+/// sotc: an NVIDIA GPU in the system (PCI vendor of a DRM card, before Vulkan): DLSS through
+/// sl-ngx (vk_dlssg.cpp) is for those only.
+bool HasNvidiaGpu() {
+    for (int i = 0; i < 16; ++i) {
+        char path[64];
+        std::snprintf(path, sizeof(path), "/sys/class/drm/card%d/device/vendor", i);
+        FILE* f = std::fopen(path, "r");
+        if (!f) {
+            continue;
+        }
+        char vendor[16]{};
+        const bool nvidia = std::fgets(vendor, sizeof(vendor), f) &&
+                            std::strncmp(vendor, "0x10de", 6) == 0;
+        std::fclose(f);
+        if (nvidia) {
+            return true;
+        }
+    }
+    return false;
+}
 #endif
 
 std::atomic<int> current{static_cast<int>(Mode::Off)};
@@ -103,12 +124,8 @@ bool WantStreamline() {
 }
 
 bool HasNvidia() {
-#ifdef _WIN32
+    // sotc: DXGI on Windows, sysfs on Linux (DLSS super resolution through sl-ngx there).
     return HasNvidiaGpu();
-#else
-    // sotc: the check goes through DXGI, and Streamline (DLSS) is Windows only.
-    return false;
-#endif
 }
 
 void SetAvailable(bool dlss, bool fsr) {

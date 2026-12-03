@@ -327,7 +327,8 @@ bool Instance::CreateDevice() {
         return false;
     }
 
-    boost::container::static_vector<const char*, 48> enabled_extensions;
+    // sotc: 64 (was 48), room for the extensions DLSS adds on Linux (GetDeviceRequirements).
+    boost::container::static_vector<const char*, 64> enabled_extensions;
     const auto add_extension = [&](std::string_view extension) -> bool {
         const auto result =
             std::find_if(available_extensions.begin(), available_extensions.end(),
@@ -465,6 +466,23 @@ bool Instance::CreateDevice() {
         const auto fault_features = feature_chain.get<vk::PhysicalDeviceFaultFeaturesEXT>();
         device_fault = fault_features.deviceFault;
         device_fault_vendor_binary = fault_features.deviceFaultVendorBinary;
+    }
+    // sotc: DLSS through sl-ngx (Linux, manual hooking): the extensions NGX needs on this device.
+    const Dlssg::DeviceRequirements dlss_needs =
+        Dlssg::GetDeviceRequirements(*instance, physical_device);
+    for (const char* name : dlss_needs.extensions) {
+        const std::string_view ext{name};
+        // Vulkan 1.2's bufferDeviceAddress (below) stands for VK_EXT_buffer_device_address, and
+        // the two may not be enabled together.
+        if (ext == VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME &&
+            feature_chain.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress) {
+            continue;
+        }
+        if (std::find(enabled_extensions.begin(), enabled_extensions.end(), ext) ==
+                enabled_extensions.end() &&
+            !add_extension(ext)) {
+            std::fprintf(stderr, "SOTC DLSS: device extension %s unavailable\n", name);
+        }
     }
 
     const auto family_properties = physical_device.getQueueFamilyProperties();
@@ -618,6 +636,8 @@ bool Instance::CreateDevice() {
             .shaderSharedInt64Atomics = vk12_features.shaderSharedInt64Atomics,
             .shaderFloat16 = vk12_features.shaderFloat16,
             .shaderInt8 = vk12_features.shaderInt8,
+            // sotc: NGX asks for it (DLSS on Linux, GetDeviceRequirements).
+            .descriptorIndexing = dlss_needs.descriptor_indexing && vk12_features.descriptorIndexing,
             .scalarBlockLayout = vk12_features.scalarBlockLayout,
             .uniformBufferStandardLayout = vk12_features.uniformBufferStandardLayout,
             .separateDepthStencilLayouts = vk12_features.separateDepthStencilLayouts,

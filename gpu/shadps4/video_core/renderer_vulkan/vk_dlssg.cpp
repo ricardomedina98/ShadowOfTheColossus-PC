@@ -6,10 +6,15 @@
 #include "video_core/renderer_vulkan/vk_fsr4.h"
 #include "video_core/renderer_vulkan/vk_fsrfg.h"
 
-// sotc: NVIDIA Streamline exists for Windows only. Elsewhere DLSS-G is unavailable and this file
-// only captures the frame inputs FSR 3 frame generation uses.
+// sotc: NVIDIA Streamline exists for Windows only. On Linux, DLSS super resolution goes through
+// libsl_ngx.so (github.com/Aurora-Viewer/sl-ngx: Streamline's public interface over NVIDIA NGX,
+// built by the player against NVIDIA's DLSS SDK, never shipped with the port), with manual
+// hooking; DLSS-G stays Windows only and this file captures the inputs FSR 3 uses.
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -31,6 +36,7 @@
 #include <sl_consts.h>
 #include <sl_dlss.h>
 #include <sl_dlss_g.h>
+#include <sl_helpers_vk.h>
 #include <sl_pcl.h>
 #include <sl_reflex.h>
 
@@ -59,6 +65,9 @@ namespace {
 struct Api {
 #ifdef _WIN32
     HMODULE dll{};
+#else
+    void* so{}; // libsl_ngx.so
+    PFun_slSetVulkanInfo* set_vulkan_info{};
 #endif
     PFun_slInit* init{};
     PFun_slIsFeatureSupported* is_supported{};
@@ -154,7 +163,6 @@ std::chrono::steady_clock::time_point present_start{}; // epoch: no present bein
 double present_ms_sum = 0.0, present_ms_max = 0.0;
 u32 present_ms_count = 0;
 
-#ifdef _WIN32
 void LogCallback(sl::LogType type, const char* msg) {
     if (type == sl::LogType::eInfo && log_level < 2) {
         return;
@@ -166,7 +174,6 @@ void LogCallback(sl::LogType type, const char* msg) {
         std::fputc('\n', stderr);
     }
 }
-#endif
 
 void OnApiError(const sl::APIError& e) {
     static std::atomic<u32> count{0};
@@ -175,14 +182,100 @@ void OnApiError(const sl::APIError& e) {
     }
 }
 
-#ifdef _WIN32
 template <typename T>
 bool Resolve(T*& out, const char* name) {
+#ifdef _WIN32
     out = reinterpret_cast<T*>(GetProcAddress(api.dll, name));
     if (!out) {
         std::fprintf(stderr, "SOTC DLSSG: %s missing in sl.interposer.dll\n", name);
     }
+#else
+    out = reinterpret_cast<T*>(dlsym(api.so, name));
+    if (!out) {
+        std::fprintf(stderr, "SOTC DLSS: %s missing in libsl_ngx.so\n", name);
+    }
+#endif
     return out != nullptr;
+}
+
+#ifndef _WIN32
+/// sotc: the folder holding libsl_ngx.so and NVIDIA's DLSS models (libnvidia-ngx-dlss.so.*):
+/// SOTC_NGX_DIR, else "ngx" next to bb-probe. NGX takes it as a wide string; keep it ASCII.
+std::string NgxDir() {
+    if (const char* d = std::getenv("SOTC_NGX_DIR"); d && d[0]) {
+        std::string dir = d;
+        while (dir.size() > 1 && dir.back() == '/') {
+            dir.pop_back();
+        }
+        return dir;
+    }
+    char exe[4096];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    std::string dir = n > 0 ? std::string(exe, static_cast<size_t>(n)) : std::string("./x");
+    const size_t slash = dir.find_last_of('/');
+    dir = slash == std::string::npos ? std::string(".") : dir.substr(0, slash);
+    return dir + "/ngx";
+}
+
+/// sotc: Linux. Loads libsl_ngx.so and initialises it for DLSS super resolution (manual hooking:
+/// no interposer, Vulkan keeps the system loader). False, with one log line, when it is missing.
+bool LoadSlNgx() {
+    static const std::string dir = NgxDir();
+    const std::string lib = dir + "/libsl_ngx.so";
+    api.so = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!api.so) {
+        const char* err = dlerror();
+        std::fprintf(stderr,
+                     "SOTC DLSS: %s not loaded (%s); DLSS on Linux needs sl-ngx built against "
+                     "NVIDIA's DLSS SDK there (SOTC_NGX_DIR), super resolution unavailable (FSR 1)\n",
+                     lib.c_str(), err ? err : "?");
+        return false;
+    }
+    if (!Resolve(api.init, "slInit") || !Resolve(api.is_supported, "slIsFeatureSupported") ||
+        !Resolve(api.requirements, "slGetFeatureRequirements") ||
+        !Resolve(api.feature_function, "slGetFeatureFunction") ||
+        !Resolve(api.frame_token, "slGetNewFrameToken") ||
+        !Resolve(api.set_constants, "slSetConstants") ||
+        !Resolve(api.set_tag, "slSetTagForFrame") ||
+        !Resolve(api.evaluate, "slEvaluateFeature") ||
+        !Resolve(api.set_vulkan_info, "slSetVulkanInfo")) {
+        return false;
+    }
+    bool ascii = true;
+    for (const char c : dir) {
+        ascii = ascii && static_cast<unsigned char>(c) < 0x80;
+    }
+    if (!ascii) {
+        std::fprintf(stderr, "SOTC DLSS: %s is not ASCII; NGX may not find its models there\n",
+                     dir.c_str());
+    }
+    static const std::wstring wdir(dir.begin(), dir.end());
+    static const wchar_t* plugin_paths[] = {wdir.c_str()};
+    static const sl::Feature features[] = {sl::kFeatureDLSS};
+    sl::Preferences pref{};
+    pref.showConsole = false;
+    pref.logLevel = log_level >= 2 ? sl::LogLevel::eVerbose : sl::LogLevel::eDefault;
+    pref.pathsToPlugins = plugin_paths;
+    pref.numPathsToPlugins = 1;
+    pref.pathToLogsAndData = wdir.c_str();
+    pref.logMessageCallback = LogCallback;
+    pref.flags = sl::PreferenceFlags::eUseManualHooking |
+                 sl::PreferenceFlags::eDisableCLStateTracking |
+                 sl::PreferenceFlags::eUseFrameBasedResourceTagging;
+    pref.featuresToLoad = features;
+    pref.numFeaturesToLoad = 1;
+    pref.engine = sl::EngineType::eCustom;
+    pref.engineVersion = "1.0.0";
+    pref.projectId = "7d6c0a52-3f1e-4b8a-9c2d-5e0f8a1b2c3d";
+    pref.renderAPI = sl::RenderAPI::eVulkan;
+    const sl::Result r = api.init(pref, sl::kSDKVersion);
+    if (r != sl::Result::eOk) {
+        std::fprintf(stderr, "SOTC DLSS: slInit (sl-ngx) failed (%d), super resolution "
+                             "unavailable (FSR 1)\n", static_cast<int>(r));
+        return false;
+    }
+    std::fprintf(stderr, "SOTC DLSS: sl-ngx loaded from %s\n", dir.c_str());
+    return true;
 }
 #endif
 
@@ -979,7 +1072,9 @@ PFN_vkGetInstanceProcAddr LoadInterposer() {
         log_level = std::atoi(l);
     }
 #ifndef _WIN32
-    // FrameGen::WantStreamline() is false without Windows: Streamline is never loaded.
+    // FrameGen::WantStreamline() is false without Windows (no DLSS-G): super resolution only,
+    // through sl-ngx. Vulkan keeps the system loader (manual hooking).
+    loaded = sr_wanted && LoadSlNgx();
     return nullptr;
 #else
     static std::wstring dir = [] {
@@ -1054,6 +1149,40 @@ PFN_vkGetInstanceProcAddr LoadInterposer() {
 #endif
 }
 
+DeviceRequirements GetDeviceRequirements(vk::Instance instance,
+                                         vk::PhysicalDevice physical_device) {
+    DeviceRequirements out;
+#ifndef _WIN32
+    // sotc: manual hooking (sl-ngx): NGX names the extensions it needs on this device before the
+    // device is made (Streamline's interposer adds them itself on Windows).
+    if (!loaded) {
+        return out;
+    }
+    sl::VulkanInfo info{};
+    info.instance = static_cast<VkInstance>(instance);
+    info.physicalDevice = static_cast<VkPhysicalDevice>(physical_device);
+    sl::FeatureRequirements req{};
+    const sl::Result set = api.set_vulkan_info(info);
+    const sl::Result asked =
+        set == sl::Result::eOk ? api.requirements(sl::kFeatureDLSS, req) : set;
+    if (asked != sl::Result::eOk) {
+        std::fprintf(stderr, "SOTC DLSS: NGX device requirements unavailable (%d)\n",
+                     static_cast<int>(asked));
+        return out;
+    }
+    out.extensions.assign(req.vkDeviceExtensions,
+                          req.vkDeviceExtensions + req.vkNumDeviceExtensions);
+    for (u32 i = 0; i < req.vkNumFeatures12; ++i) {
+        out.descriptor_indexing =
+            out.descriptor_indexing || std::strcmp(req.vkFeatures12[i], "descriptorIndexing") == 0;
+    }
+#else
+    (void)instance;
+    (void)physical_device;
+#endif
+    return out;
+}
+
 void OnDeviceCreated(const Instance& instance) {
     g_instance = &instance;
     FsrFg::Init(instance);
@@ -1071,6 +1200,19 @@ void OnDeviceCreated(const Instance& instance) {
     if (!loaded) {
         return;
     }
+#ifndef _WIN32
+    // sotc: manual hooking (sl-ngx): NGX starts on the game's device.
+    sl::VulkanInfo info{};
+    info.instance = static_cast<VkInstance>(instance.GetInstance());
+    info.physicalDevice = static_cast<VkPhysicalDevice>(instance.GetPhysicalDevice());
+    info.device = static_cast<VkDevice>(instance.GetDevice());
+    info.graphicsQueueFamily = instance.GetGraphicsQueueFamilyIndex();
+    if (const sl::Result r = api.set_vulkan_info(info); r != sl::Result::eOk) {
+        std::fprintf(stderr, "SOTC DLSS: NGX did not start on this device (%d), super resolution "
+                             "unavailable (FSR 1)\n", static_cast<int>(r));
+        return;
+    }
+#endif
     sl::AdapterInfo adapter{};
     adapter.vkPhysicalDevice = static_cast<VkPhysicalDevice>(instance.GetPhysicalDevice());
     if (sr_wanted) {

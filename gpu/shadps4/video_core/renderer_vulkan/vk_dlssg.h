@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/texture_cache/types.h"
@@ -35,6 +37,16 @@ namespace Vulkan::Dlssg {
 /// Before any Vulkan call: when FrameGen::WantStreamline(), loads sl.interposer.dll and
 /// initialises Streamline. Its vkGetInstanceProcAddr, or nullptr to use the Vulkan loader.
 PFN_vkGetInstanceProcAddr LoadInterposer();
+
+/// What DLSS needs on the device, for vkCreateDevice.
+struct DeviceRequirements {
+    std::vector<const char*> extensions; // NGX's names, valid until the device is made
+    bool descriptor_indexing = false;    // VkPhysicalDeviceVulkan12Features::descriptorIndexing
+};
+
+/// sotc: Linux (sl-ngx, manual hooking), before vkCreateDevice: the device extensions and
+/// features NGX needs on this GPU. Empty without sl-ngx, and on Windows (the interposer adds them).
+DeviceRequirements GetDeviceRequirements(vk::Instance instance, vk::PhysicalDevice physical_device);
 
 /// After vkCreateDevice: support checks, Reflex options, FSR 3, the frame generation mode.
 void OnDeviceCreated(const Instance& instance);
