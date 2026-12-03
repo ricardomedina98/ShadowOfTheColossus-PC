@@ -429,6 +429,8 @@ def linux_ngx_dir():
 
 
 LINUX_NGX_DIR = linux_ngx_dir()
+# DLSS-G on Linux: sl-ngx with NVIDIA's frame generation model libnvidia-ngx-dlssg.so.* there too.
+LINUX_DLSSG = bool(LINUX_NGX_DIR and any(LINUX_NGX_DIR.glob('libnvidia-ngx-dlssg.so.*')))
 UPSCALERS = [('fsr1', ('FSR 1 (AMD, qualquer placa)', 'FSR 1 (AMD, any GPU)')),
              ('dlss', ('NVIDIA DLSS (experimental)', 'NVIDIA DLSS (experimental)')),
              # AMD FSR SDK 2.4 (bb-probe: SOTC_UPSCALER=fsr4, vk_fsr4.cpp): FSR 4.1 on Radeon RX
@@ -460,16 +462,21 @@ FRAMEGEN = [('off', ('Desligada', 'Off')),
             ('auto', ('Automática (DLSS-G ou FSR 3, experimental)', 'Automatic (DLSS-G or FSR 3, experimental)')),
             ('dlss', ('NVIDIA DLSS-G (RTX 40/50)', 'NVIDIA DLSS-G (RTX 40/50)')),
             ('fsr', ('AMD FSR 3 (qualquer placa)', 'AMD FSR 3 (any GPU)'))]
-if not IS_WINDOWS:  # DLSS-G needs NVIDIA Streamline, Windows only (vk_dlssg.cpp): FSR 3 only (#513)
+if not IS_WINDOWS and not LINUX_DLSSG:  # DLSS-G on Linux: sl-ngx and NVIDIA's model (linux_ngx_dir)
     FRAMEGEN = [mode for mode in FRAMEGEN if mode[0] not in ('auto', 'dlss')]
-# The frame generation help on Linux: DLSS-G needs NVIDIA's Windows DLLs (#513); DLSS super
-# resolution works there through sl-ngx (docs/sotc/DLSS-LINUX.md).
+# The frame generation help on Linux: DLSS-G needs sl-ngx and NVIDIA's model there
+# (docs/sotc/DLSS-LINUX.md); otherwise FSR 3 only (#513).
 def linux_fg_note():
-    return '' if IS_WINDOWS else ' ' + _(
-        'No Linux só existe o FSR 3: a DLSS-G depende do Streamline da NVIDIA, que só existe para Windows '
-        '(o DLSS de super resolução funciona com o sl-ngx, veja docs/sotc/DLSS-LINUX.md).',
-        "On Linux only FSR 3 is available: DLSS-G depends on NVIDIA's Streamline, which exists for Windows "
-        'only (DLSS super resolution works through sl-ngx, see docs/sotc/DLSS-LINUX.md).')
+    if IS_WINDOWS:
+        return ''
+    if LINUX_DLSSG:
+        return ' ' + _('No Linux a DLSS-G passa pelo sl-ngx: 2x, sem Reflex (veja docs/sotc/DLSS-LINUX.md).',
+                       'On Linux DLSS-G goes through sl-ngx: 2x, no Reflex (see docs/sotc/DLSS-LINUX.md).')
+    return ' ' + _(
+        'No Linux a DLSS-G precisa do sl-ngx e do modelo da NVIDIA na pasta ngx (veja docs/sotc/DLSS-LINUX.md); '
+        'sem eles, só o FSR 3.',
+        "On Linux DLSS-G needs sl-ngx and NVIDIA's model in the ngx folder (see docs/sotc/DLSS-LINUX.md); "
+        'without them, FSR 3 only.')
 # DLSS-G multi frame generation (SOTC_DLSSG_FRAMES / SOTC_DLSSG_MODE, Lucas-blip-png #314): the
 # card's limit applies (RTX 40: 2x).
 FG_MULT = [('2', ('2x (padrão)', '2x (default)')), ('3', ('3x (RTX 50)', '3x (RTX 50)')),
@@ -886,7 +893,7 @@ def load_settings():
             settings['extra_env'] = ' '.join(item for item in extra if item != 'SOTC_DLSSG=1')
     if not IS_WINDOWS:  # settings brought from Windows: DLSS-G and FSR 4 are Windows only (#513),
         # DLSS needs sl-ngx in the ngx folder (linux_ngx_dir)
-        if settings.get('framegen') in ('auto', 'dlss'):
+        if settings.get('framegen') in ('auto', 'dlss') and not LINUX_DLSSG:
             settings['framegen'] = 'fsr'
         if settings.get('upscaler') == 'fsr4' or (settings.get('upscaler') == 'dlss' and not LINUX_NGX_DIR):
             settings['upscaler'] = 'fsr1'
@@ -1101,7 +1108,7 @@ def game_environment(s):
     if s.get('neo') and env['SOTC_NEO'] == '0':
         env['SOTC_NOTE'] = f"{env['SOTC_OUTPUT_RES']} is wider than 16:9: PS4 Pro mode off (it renders 16:9 only)"
     framegen = s.get('framegen') or 'off'
-    if not IS_WINDOWS and framegen in ('auto', 'dlss'):  # no DLSS-G off Windows (#513)
+    if not IS_WINDOWS and framegen in ('auto', 'dlss') and not LINUX_DLSSG:  # needs sl-ngx (#513)
         framegen = 'fsr'
     env['SOTC_FRAMEGEN'] = framegen
     if s.get('fg_hudless'):  # Lucas-blip-png's option (#206, #210)
@@ -1173,7 +1180,7 @@ def game_environment(s):
     upscaler = s.get('upscaler', 'fsr1')
     if not IS_WINDOWS and (upscaler == 'fsr4' or (upscaler == 'dlss' and not LINUX_NGX_DIR)):
         upscaler = 'fsr1'  # Windows DLLs only (#513); DLSS on Linux needs sl-ngx (linux_ngx_dir)
-    if upscaler == 'dlss' and LINUX_NGX_DIR:
+    if LINUX_NGX_DIR:  # DLSS and DLSS-G (F8 too) through sl-ngx on Linux
         env['SOTC_NGX_DIR'] = str(LINUX_NGX_DIR)
     if upscaler in ('dlss', 'fsr4') and env['SOTC_NEO'] == '0':
         env['SOTC_RENDER_RES'] = dlss_render(output, s.get('dlss_mode'))
