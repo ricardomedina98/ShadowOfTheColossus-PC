@@ -886,6 +886,15 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         static const float sky_sharpen = std::max(env("SOTC_DLSS_SKY_SHARPEN", 2.0f), 0.0f);
         vk::ImageView scene = upscaled.scene;
         vk::Extent2D scene_size{frame->width, frame->height};
+        // sotc: the performance overlay's upscaler line (F10); Upscale gave DLSS's sizes.
+        SotcStats::ov_upscaler.store(upscaled.scene_low ? "FSR 1" : Dlssg::ModeName(),
+                                     std::memory_order_relaxed);
+        if (upscaled.scene_low) {
+            SotcStats::ov_upscale_in.store(upscaled.scene_width << 16 | upscaled.scene_height,
+                                           std::memory_order_relaxed);
+            SotcStats::ov_upscale_out.store(frame->width << 16 | frame->height,
+                                            std::memory_order_relaxed);
+        }
         if (upscaled.scene_low) {
             // sotc: no DLSS inputs (splash, menus): the scene as FSR1 would scale the frame, only
             // the UI layer is drawn at the output size.
@@ -933,6 +942,13 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                 fsr_settings.rcas_attenuation = static_cast<float>(live) / 1000.f;
             }
         }
+        // sotc: the performance overlay's upscaler line (F10).
+        SotcStats::ov_upscaler.store(fsr_settings.enable ? "FSR 1" : "Bilinear",
+                                     std::memory_order_relaxed);
+        SotcStats::ov_upscale_in.store(image_size.width << 16 | image_size.height,
+                                       std::memory_order_relaxed);
+        SotcStats::ov_upscale_out.store(frame->width << 16 | frame->height,
+                                        std::memory_order_relaxed);
         image_view = fsr_pass.Render(cmdbuf, image_view, image_size,
                                      {frame->width, frame->height}, fsr_settings,
                                      frame->is_hdr && pp_settings.hdr != 2);

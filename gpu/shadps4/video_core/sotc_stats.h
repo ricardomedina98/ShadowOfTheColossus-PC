@@ -54,6 +54,14 @@ inline const bool kFastBind = [] {
     const char* v = std::getenv("SOTC_FAST_BIND");
     return !v || v[0] != '0';
 }();
+// sotc: the performance overlay's upscaler line (F10, bbport_overlay.cpp): the upscaler of the
+// last presented frame (vk_presenter.cpp; "DLSS Quality", "DLAA", "FSR 1"...), its input and
+// output sizes (width << 16 | height, vk_dlssg.cpp's Upscale for DLSS), and whether DLSS was asked
+// for but is unavailable (no NVIDIA card, sl-ngx missing on Linux).
+inline std::atomic<const char*> ov_upscaler{nullptr};
+inline std::atomic<uint32_t> ov_upscale_in{0};
+inline std::atomic<uint32_t> ov_upscale_out{0};
+inline std::atomic<bool> ov_dlss_missing{false};
 inline std::atomic<uint64_t> fast_bind_eligible{0};
 inline std::atomic<uint64_t> fast_bind_hits{0};
 /// sotc: bumped whenever guest memory changes outside the GPU's own draws: a write by the command

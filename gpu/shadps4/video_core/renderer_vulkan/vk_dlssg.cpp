@@ -1189,6 +1189,8 @@ void OnDeviceCreated(const Instance& instance) {
     struct ResolveMode {
         ~ResolveMode() {
             FrameGen::SetAvailable(supported, FsrFg::Supported());
+            SotcStats::ov_dlss_missing.store(sr_wanted && !sr_fsr && !sr_supported,
+                                             std::memory_order_relaxed);
         }
     } resolve_mode; // on every return
     if (sr_fsr) {
@@ -1873,6 +1875,8 @@ Upscaled Upscale(u32 frame_id, Scheduler& scheduler, VideoCore::TextureCache& te
         std::fprintf(stderr, "SOTC DLSS: upscaling %ux%u -> %ux%u\n", f.width, f.height, out_w,
                      out_h);
     }
+    SotcStats::ov_upscale_in.store(f.width << 16 | f.height, std::memory_order_relaxed);
+    SotcStats::ov_upscale_out.store(out_w << 16 | out_h, std::memory_order_relaxed);
     sr_prev = true;
     // Debug: SOTC_DLSS_VIEW=input shows DLSS's colour input (render size, stretched).
     static const bool view_input = [] {

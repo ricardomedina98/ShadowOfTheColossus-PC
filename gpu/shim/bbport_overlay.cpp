@@ -2014,6 +2014,19 @@ float FpsCounter() {
                                SotcStats::ov_worst_cause_ms.load());
         }
     }
+    // sotc: the upscaler of the last frame (vk_presenter.cpp), render size -> output size. DLSS
+    // in green; asked for but unavailable (no NVIDIA card, sl-ngx missing on Linux) in yellow.
+    if (const char* upscaler = SotcStats::ov_upscaler.load(std::memory_order_relaxed)) {
+        const uint32_t in = SotcStats::ov_upscale_in.load(std::memory_order_relaxed);
+        const uint32_t out = SotcStats::ov_upscale_out.load(std::memory_order_relaxed);
+        const bool dlss = std::strncmp(upscaler, "DLSS", 4) == 0 || std::strncmp(upscaler, "DLAA", 4) == 0;
+        ImGui::TextColored(dlss ? green : grey, SotcUi::T("Ampliação: %s %ux%u -> %ux%u", "Upscaler: %s %ux%u -> %ux%u"),
+                           upscaler, in >> 16, in & 0xffff, out >> 16, out & 0xffff);
+        if (SotcStats::ov_dlss_missing.load(std::memory_order_relaxed)) {
+            ImGui::SameLine();
+            ImGui::TextColored(yellow, SotcUi::T("(DLSS indisponível, veja o registro)", "(DLSS unavailable, see the log)"));
+        }
+    }
     // Frame generation (vk_framegen.h): DLSS-G (vk_dlssg.cpp) or FSR 3 (vk_fsrfg.cpp).
     switch (Vulkan::FrameGen::Current()) {
     case Vulkan::FrameGen::Mode::Off:
