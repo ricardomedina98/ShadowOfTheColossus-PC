@@ -111,15 +111,20 @@ bool WantStreamline() {
     if (AskedMode() == Asked::Off) {
         return false;
     }
-#ifndef _WIN32
-    std::fprintf(stderr, "SOTC FRAMEGEN: DLSS-G is Windows only (Streamline), FSR 3 possible\n");
-    return false;
-#else
+    // sotc: Streamline on Windows; on Linux, sl-ngx (vk_dlssg.cpp), its frames presented as FSR 3's.
     if (!HasNvidiaGpu()) {
         std::fprintf(stderr, "SOTC FRAMEGEN: no NVIDIA GPU, DLSS-G unavailable (FSR 3 possible)\n");
         return false;
     }
     return true;
+}
+
+bool PresentsGenerated() {
+    const Mode mode = Current();
+#ifdef _WIN32
+    return mode == Mode::Fsr;
+#else
+    return mode == Mode::Fsr || mode == Mode::Dlss;
 #endif
 }
 

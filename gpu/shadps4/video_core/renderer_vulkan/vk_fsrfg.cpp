@@ -21,6 +21,7 @@
 #include <ffx_vk_fsr3_3_1_5_bridge.h>
 
 #include "video_core/renderer_vulkan/vk_dlssg.h"
+#include "video_core/renderer_vulkan/vk_framegen.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -82,6 +83,8 @@ bool output_initialised = false;
 bool failed = false;
 u64 fsr_frame = 0;              // FSR 3 frame id of the last Generate
 bool recorded = false;          // Generate recorded work not yet given to Submitted
+bool recorded_fsr = false;      // ... with FSR 3 work in it (not DLSS-G's, Linux)
+u64 last_tick = 0;              // of the last Generate work (Submitted)
 u64 game_frames = 0;            // NoteGameFrame calls
 u64 history_game_frame = ~0ULL; // the game frame FSR 3 last saw
 std::deque<std::pair<u64, u64>> in_flight; // FSR 3 frame id, scheduler tick
@@ -171,6 +174,12 @@ vk::ImageMemoryBarrier2 Barrier(vk::Image image, vk::PipelineStageFlags2 src_sta
 }
 
 void SetState(int state) {
+    // sotc: DLSS-G on Linux (sl-ngx) goes through Generate too: the overlay's DLSS-G line.
+    if (FrameGen::Current() == FrameGen::Mode::Dlss) {
+        SotcStats::ov_fg_frames.store(2, std::memory_order_relaxed);
+        SotcStats::ov_fg_state.store(state, std::memory_order_relaxed);
+        return;
+    }
     SotcStats::ov_fsr_state.store(state, std::memory_order_relaxed);
 }
 
@@ -201,12 +210,45 @@ void DestroyContext() {
     output_initialised = false;
 }
 
+/// sotc: frees the colour, output and HUD-less copies once the GPU is done with the last
+/// Generate work (DLSS-G's, which has no FSR 3 context to retire with).
+void DropImages() {
+    if (submit_scheduler && last_tick) {
+        submit_scheduler->Wait(last_tick);
+    }
+    DestroyImage(color);
+    DestroyImage(output);
+    DestroyImage(hudless_color);
+    output_initialised = false;
+}
+
+/// sotc: Linux, DLSS-G through sl-ngx: the same three copies as FSR 3, without its context.
+bool EnsureNgxImages(u32 display_w, u32 display_h) {
+    if (!context && color.image && color.width == display_w && color.height == display_h) {
+        return true;
+    }
+    DestroyContext(); // FSR 3's, after F8 from FSR 3
+    DropImages();
+    if (!CreateImage(color, kColorFormat, display_w, display_h) ||
+        !CreateImage(output, kColorFormat, display_w, display_h) ||
+        !CreateImage(hudless_color, kColorFormat, display_w, display_h)) {
+        std::fprintf(stderr, "SOTC DLSSG: cannot create the %ux%u images\n", display_w, display_h);
+        DropImages();
+        return false;
+    }
+    history_game_frame = ~0ULL;
+    std::fprintf(stderr, "SOTC DLSSG: frame generation through sl-ngx, %ux%u\n", display_w,
+                 display_h);
+    return true;
+}
+
 bool EnsureContext(u32 display_w, u32 display_h, u32 render_w, u32 render_h) {
     if (context && ctx_display_w == display_w && ctx_display_h == display_h &&
         render_w <= ctx_render_w && render_h <= ctx_render_h) {
         return true;
     }
     DestroyContext();
+    DropImages(); // sotc: DLSS-G's (Linux), after F8 from DLSS-G
     const FfxVkFsr3_3_1_6FrameGenerationCreateInfo info = {
         .physicalDevice = static_cast<VkPhysicalDevice>(g_instance->GetPhysicalDevice()),
         .device = static_cast<VkDevice>(g_instance->GetDevice()),
@@ -518,7 +560,10 @@ void NoteGameFrame() {
 
 vk::Image Generate(vk::CommandBuffer cmdbuf, u32 frame_id, vk::Image frame_image, u32 width,
                    u32 height, vk::Image hudless_image) {
-    if (!Supported()) {
+    // sotc: Linux, DLSS-G through sl-ngx (FrameGen::PresentsGenerated): NGX makes the frame in
+    // FSR 3's place, from the same copies, with the same HUD pass and pacing.
+    const bool dlss = FrameGen::Current() == FrameGen::Mode::Dlss;
+    if (dlss ? !g_instance : !Supported()) {
         return {};
     }
     Dlssg::FrameInputs in{};
@@ -534,21 +579,24 @@ vk::Image Generate(vk::CommandBuffer cmdbuf, u32 frame_id, vk::Image frame_image
             std::fill(std::begin(why), std::end(why), 0u);
         }
     };
-    const bool depth_ok = frame_id < kMaxFrames && depth_slots[frame_id].valid;
+    // DLSS-G reads the frame's own depth (Dlssg), not FSR 3's R32F copy.
+    const bool depth_ok = frame_id < kMaxFrames && (dlss || depth_slots[frame_id].valid);
     const bool inputs_ok = depth_ok && Dlssg::GetFrameInputs(frame_id, in);
-    if (!inputs_ok || depth_slots[frame_id].r32.width != in.width ||
-        depth_slots[frame_id].r32.height != in.height) {
+    if (!inputs_ok || (!dlss && (depth_slots[frame_id].r32.width != in.width ||
+                                 depth_slots[frame_id].r32.height != in.height))) {
         count(!depth_ok ? 1 : !inputs_ok ? 2 : 3);
         history_game_frame = ~0ULL;
         SetState(0);
         return {};
     }
-    if (!EnsureContext(width, height, in.width, in.height)) {
-        failed = true;
+    if (dlss ? !EnsureNgxImages(width, height) : !EnsureContext(width, height, in.width, in.height)) {
+        failed = failed || !dlss;
         SetState(2);
         return {};
     }
-    RetireCompleted(false);
+    if (context) {
+        RetireCompleted(false);
+    }
     // Interpolation needs the previous game frame to have gone through FSR 3.
     const bool reset = in.reset || history_game_frame + 1 != game_frames;
     count(in.reset ? 4 : reset ? 5 : 0);
@@ -644,75 +692,110 @@ vk::Image Generate(vk::CommandBuffer cmdbuf, u32 frame_id, vk::Image frame_image
                                      vk::ImageLayout::eGeneral, kImageUsage);
     }
 
-    const auto color_in = FgImage(color.image, kColorFormat, width, height,
-                                  vk::ImageLayout::eGeneral, kImageUsage);
+    FfxVkFsr3_3_1_6FrameGenerationResult r = FFX_VK_FSR3_3_1_6_FRAMEGEN_OK;
     FfxVkFsr3_3_1_6FrameGenerationPrepareInfo prepare{};
-    prepare.commandBuffer = static_cast<VkCommandBuffer>(cmdbuf);
-    prepare.color = color_in;
-    prepare.depth = FgImage(depth_slots[frame_id].r32.image, vk::Format::eR32Sfloat, in.width,
-                            in.height, vk::ImageLayout::eGeneral, kImageUsage);
-    prepare.motionVectors = FgImage(in.mvec, vk::Format::eR16G16Sfloat, in.width, in.height,
-                                    vk::ImageLayout::eShaderReadOnlyOptimal, in.mvec_usage);
-    prepare.renderWidth = in.width;
-    prepare.renderHeight = in.height;
-    prepare.jitterOffsetX = in.jitter[0];
-    prepare.jitterOffsetY = in.jitter[1];
-    // SOTC_FG_JITTER (tests): 0 none, 2 x negated, 3 y negated, 4 both negated; else as DLSS has it.
-    static const int jitter_mode = [] {
-        const char* v = std::getenv("SOTC_FG_JITTER");
-        return v ? std::atoi(v) : 1;
-    }();
-    if (jitter_mode == 0) {
-        prepare.jitterOffsetX = prepare.jitterOffsetY = 0.0f;
-    }
-    if (jitter_mode == 2 || jitter_mode == 4) {
-        prepare.jitterOffsetX = -prepare.jitterOffsetX;
-    }
-    if (jitter_mode == 3 || jitter_mode == 4) {
-        prepare.jitterOffsetY = -prepare.jitterOffsetY;
-    }
-    // The game's motion vectors are curUV - prevUV; FSR 3 wants prev - cur, in render pixels
-    // before its 1 / render size.
-    prepare.motionVectorScaleX = -static_cast<float>(in.width);
-    prepare.motionVectorScaleY = -static_cast<float>(in.height);
-    prepare.frameTimeMilliseconds = static_cast<float>(interval_ms);
-    prepare.minLuminance = 0.0f;
-    prepare.maxLuminance = 1.0f;
-    prepare.transferFunction = FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_SRGB;
-    // The depth was converted to 0 at the near plane (fg_depth.comp).
-    prepare.cameraNear = in.z_near;
-    prepare.cameraFar = std::min(in.z_far, 1.0e6f);
-    prepare.viewSpaceToMeters = 1.0f;
-    prepare.cameraVerticalFovRadians = in.fov_y;
-    std::copy_n(in.pos, 3, prepare.cameraPosition);
-    std::copy_n(in.up, 3, prepare.cameraUp);
-    std::copy_n(in.right, 3, prepare.cameraRight);
-    std::copy_n(in.fwd, 3, prepare.cameraForward);
-    prepare.frameId = fsr_frame;
-    prepare.reset = reset ? VK_TRUE : VK_FALSE;
-    recorded = true;
-    FfxVkFsr3_3_1_6FrameGenerationResult r =
-        ffxVkFsr3_3_1_6FrameGenerationContextRecordPrepare(context, &prepare);
-    sotc_fsrfg_hudless = {}; // imported by RecordPrepare, for its dispatch too
-    if (r == FFX_VK_FSR3_3_1_6_FRAMEGEN_OK) {
-        FfxVkFsr3_3_1_6FrameGenerationDispatchInfo dispatch{};
-        dispatch.commandBuffer = static_cast<VkCommandBuffer>(cmdbuf);
-        dispatch.color = color_in;
-        dispatch.output = FgImage(output.image, kColorFormat, width, height,
-                                  vk::ImageLayout::eGeneral, kImageUsage);
-        dispatch.displayWidth = width;
-        dispatch.displayHeight = height;
-        dispatch.frameTimeMilliseconds = prepare.frameTimeMilliseconds;
-        dispatch.cameraNear = prepare.cameraNear;
-        dispatch.cameraFar = prepare.cameraFar;
-        dispatch.viewSpaceToMeters = prepare.viewSpaceToMeters;
-        dispatch.cameraVerticalFovRadians = prepare.cameraVerticalFovRadians;
-        dispatch.minLuminance = prepare.minLuminance;
-        dispatch.maxLuminance = prepare.maxLuminance;
-        dispatch.transferFunction = prepare.transferFunction;
-        dispatch.frameId = fsr_frame;
-        dispatch.reset = prepare.reset;
-        r = ffxVkFsr3_3_1_6FrameGenerationContextRecordDispatch(context, &dispatch);
+    if (dlss) {
+        // NGX reads its inputs as shader resources and writes the output as a storage image.
+        const auto to_read = [&](vk::Image image) {
+            return Barrier(image, vk::PipelineStageFlagBits2::eAllCommands,
+                           vk::AccessFlagBits2::eMemoryWrite, vk::ImageLayout::eGeneral,
+                           vk::PipelineStageFlagBits2::eAllCommands,
+                           vk::AccessFlagBits2::eShaderRead, vk::ImageLayout::eShaderReadOnlyOptimal);
+        };
+        const auto to_general = [&](vk::Image image) {
+            return Barrier(image, vk::PipelineStageFlagBits2::eAllCommands,
+                           vk::AccessFlagBits2::eShaderRead, vk::ImageLayout::eShaderReadOnlyOptimal,
+                           vk::PipelineStageFlagBits2::eAllCommands,
+                           vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+                           vk::ImageLayout::eGeneral);
+        };
+        const std::array ngx_in{to_read(color.image), to_read(hudless_color.image)};
+        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+            .imageMemoryBarrierCount = hudless_image ? 2u : 1u,
+            .pImageMemoryBarriers = ngx_in.data(),
+        });
+        recorded = true;
+        recorded_fsr = false;
+        const bool ok = Dlssg::EvaluateFrameGen(
+            cmdbuf, frame_id, {color.image, color.view},
+            hudless_image ? Dlssg::FgImage{hudless_color.image, hudless_color.view}
+                          : Dlssg::FgImage{},
+            {output.image, output.view}, kColorFormat, width, height, reset);
+        const std::array ngx_out{to_general(color.image), to_general(hudless_color.image)};
+        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+            .imageMemoryBarrierCount = hudless_image ? 2u : 1u,
+            .pImageMemoryBarriers = ngx_out.data(),
+        });
+        r = ok ? FFX_VK_FSR3_3_1_6_FRAMEGEN_OK : FFX_VK_FSR3_3_1_6_FRAMEGEN_ERROR_BACKEND;
+    } else {
+        const auto color_in = FgImage(color.image, kColorFormat, width, height,
+                                      vk::ImageLayout::eGeneral, kImageUsage);
+            prepare.commandBuffer = static_cast<VkCommandBuffer>(cmdbuf);
+        prepare.color = color_in;
+        prepare.depth = FgImage(depth_slots[frame_id].r32.image, vk::Format::eR32Sfloat, in.width,
+                                in.height, vk::ImageLayout::eGeneral, kImageUsage);
+        prepare.motionVectors = FgImage(in.mvec, vk::Format::eR16G16Sfloat, in.width, in.height,
+                                        vk::ImageLayout::eShaderReadOnlyOptimal, in.mvec_usage);
+        prepare.renderWidth = in.width;
+        prepare.renderHeight = in.height;
+        prepare.jitterOffsetX = in.jitter[0];
+        prepare.jitterOffsetY = in.jitter[1];
+        // SOTC_FG_JITTER (tests): 0 none, 2 x negated, 3 y negated, 4 both negated; else as DLSS has it.
+        static const int jitter_mode = [] {
+            const char* v = std::getenv("SOTC_FG_JITTER");
+            return v ? std::atoi(v) : 1;
+        }();
+        if (jitter_mode == 0) {
+            prepare.jitterOffsetX = prepare.jitterOffsetY = 0.0f;
+        }
+        if (jitter_mode == 2 || jitter_mode == 4) {
+            prepare.jitterOffsetX = -prepare.jitterOffsetX;
+        }
+        if (jitter_mode == 3 || jitter_mode == 4) {
+            prepare.jitterOffsetY = -prepare.jitterOffsetY;
+        }
+        // The game's motion vectors are curUV - prevUV; FSR 3 wants prev - cur, in render pixels
+        // before its 1 / render size.
+        prepare.motionVectorScaleX = -static_cast<float>(in.width);
+        prepare.motionVectorScaleY = -static_cast<float>(in.height);
+        prepare.frameTimeMilliseconds = static_cast<float>(interval_ms);
+        prepare.minLuminance = 0.0f;
+        prepare.maxLuminance = 1.0f;
+        prepare.transferFunction = FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_SRGB;
+        // The depth was converted to 0 at the near plane (fg_depth.comp).
+        prepare.cameraNear = in.z_near;
+        prepare.cameraFar = std::min(in.z_far, 1.0e6f);
+        prepare.viewSpaceToMeters = 1.0f;
+        prepare.cameraVerticalFovRadians = in.fov_y;
+        std::copy_n(in.pos, 3, prepare.cameraPosition);
+        std::copy_n(in.up, 3, prepare.cameraUp);
+        std::copy_n(in.right, 3, prepare.cameraRight);
+        std::copy_n(in.fwd, 3, prepare.cameraForward);
+        prepare.frameId = fsr_frame;
+        prepare.reset = reset ? VK_TRUE : VK_FALSE;
+        recorded = recorded_fsr = true;
+        r = ffxVkFsr3_3_1_6FrameGenerationContextRecordPrepare(context, &prepare);
+        sotc_fsrfg_hudless = {}; // imported by RecordPrepare, for its dispatch too
+        if (r == FFX_VK_FSR3_3_1_6_FRAMEGEN_OK) {
+            FfxVkFsr3_3_1_6FrameGenerationDispatchInfo dispatch{};
+            dispatch.commandBuffer = static_cast<VkCommandBuffer>(cmdbuf);
+            dispatch.color = color_in;
+            dispatch.output = FgImage(output.image, kColorFormat, width, height,
+                                      vk::ImageLayout::eGeneral, kImageUsage);
+            dispatch.displayWidth = width;
+            dispatch.displayHeight = height;
+            dispatch.frameTimeMilliseconds = prepare.frameTimeMilliseconds;
+            dispatch.cameraNear = prepare.cameraNear;
+            dispatch.cameraFar = prepare.cameraFar;
+            dispatch.viewSpaceToMeters = prepare.viewSpaceToMeters;
+            dispatch.cameraVerticalFovRadians = prepare.cameraVerticalFovRadians;
+            dispatch.minLuminance = prepare.minLuminance;
+            dispatch.maxLuminance = prepare.maxLuminance;
+            dispatch.transferFunction = prepare.transferFunction;
+            dispatch.frameId = fsr_frame;
+            dispatch.reset = prepare.reset;
+            r = ffxVkFsr3_3_1_6FrameGenerationContextRecordDispatch(context, &dispatch);
+        }
     }
     // sotc: the HUD from the game frame, whole (fg_ui.comp). SOTC_FG_UI_COPY=0: FSR 3's own
     // HUD composition only.
@@ -756,7 +839,7 @@ vk::Image Generate(vk::CommandBuffer cmdbuf, u32 frame_id, vk::Image frame_image
     }
     if (r != FFX_VK_FSR3_3_1_6_FRAMEGEN_OK) {
         static u32 errors = 0;
-        if (errors++ < 5) {
+        if (!dlss && errors++ < 5) { // DLSS-G: Dlssg::EvaluateFrameGen logs its own
             std::fprintf(stderr,
                          "SOTC FSR3 FG: recording failed (%d): render %ux%u near %.3f far %.1f "
                          "fov %.3f frame time %.1f\n",
@@ -795,7 +878,10 @@ void Submitted(Scheduler& scheduler, u64 tick) {
     }
     recorded = false;
     submit_scheduler = &scheduler;
-    in_flight.emplace_back(fsr_frame, tick);
+    last_tick = tick;
+    if (std::exchange(recorded_fsr, false)) {
+        in_flight.emplace_back(fsr_frame, tick);
+    }
 }
 
 void NotePresent() {

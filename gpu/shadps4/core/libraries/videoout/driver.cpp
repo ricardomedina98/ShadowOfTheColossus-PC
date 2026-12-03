@@ -307,9 +307,11 @@ bool VideoOutDriver::AsyncPresent() {
         return v && v[0] == '1';
     }();
     static bool fsr = false;
-    if (!fsr && Vulkan::FrameGen::Current() == Vulkan::FrameGen::Mode::Fsr) {
+    // sotc: also DLSS-G on Linux (sl-ngx), presented like FSR 3's frames.
+    if (!fsr && Vulkan::FrameGen::PresentsGenerated()) {
         fsr = true;
-        std::fprintf(stderr, "SOTC FRAMEGEN: FSR 3, presenting on the presenter thread\n");
+        std::fprintf(stderr, "SOTC FRAMEGEN: %s, presenting on the presenter thread\n",
+                     Vulkan::FrameGen::Name(Vulkan::FrameGen::Current()));
     }
     return async || fsr;
 }

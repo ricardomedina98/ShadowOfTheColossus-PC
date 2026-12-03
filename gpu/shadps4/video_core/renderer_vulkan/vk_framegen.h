@@ -27,6 +27,11 @@ void SetAvailable(bool dlss, bool fsr);
 /// The current mode (any thread).
 Mode Current();
 
+/// sotc: the port presents the generated frames itself (vk_fsrfg.cpp, half a frame before the game
+/// frame): FSR 3, and DLSS-G on Linux (sl-ngx makes the frame, no swapchain hooks). On Windows,
+/// Streamline presents DLSS-G's.
+bool PresentsGenerated();
+
 /// A mode was asked at start (the presenter keeps more frames in flight).
 bool AskedAtStart();
 

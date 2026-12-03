@@ -62,6 +62,15 @@ bool sky_bias_written = false;
 
 namespace {
 
+// sotc: Streamline presents DLSS-G's frames on Windows (swapchain hooks, slDLSSGSetOptions,
+// Reflex, PCL). With sl-ngx on Linux the port presents them itself (FsrFg::Generate calls
+// EvaluateFrameGen): BeforePresent, AfterPresent and the options do nothing there.
+#ifdef _WIN32
+constexpr bool kStreamlinePresents = true;
+#else
+constexpr bool kStreamlinePresents = false;
+#endif
+
 struct Api {
 #ifdef _WIN32
     HMODULE dll{};
@@ -227,7 +236,7 @@ bool LoadSlNgx() {
         const char* err = dlerror();
         std::fprintf(stderr,
                      "SOTC DLSS: %s not loaded (%s); DLSS on Linux needs sl-ngx built against "
-                     "NVIDIA's DLSS SDK there (SOTC_NGX_DIR), super resolution unavailable (FSR 1)\n",
+                     "NVIDIA's DLSS SDK there (SOTC_NGX_DIR): no DLSS (FSR 1) nor DLSS-G (FSR 3)\n",
                      lib.c_str(), err ? err : "?");
         return false;
     }
@@ -251,7 +260,13 @@ bool LoadSlNgx() {
     }
     static const std::wstring wdir(dir.begin(), dir.end());
     static const wchar_t* plugin_paths[] = {wdir.c_str()};
-    static const sl::Feature features[] = {sl::kFeatureDLSS};
+    static std::vector<sl::Feature> features;
+    if (sr_wanted) {
+        features.push_back(sl::kFeatureDLSS);
+    }
+    if (fg_wanted) {
+        features.push_back(sl::kFeatureDLSS_G);
+    }
     sl::Preferences pref{};
     pref.showConsole = false;
     pref.logLevel = log_level >= 2 ? sl::LogLevel::eVerbose : sl::LogLevel::eDefault;
@@ -262,16 +277,16 @@ bool LoadSlNgx() {
     pref.flags = sl::PreferenceFlags::eUseManualHooking |
                  sl::PreferenceFlags::eDisableCLStateTracking |
                  sl::PreferenceFlags::eUseFrameBasedResourceTagging;
-    pref.featuresToLoad = features;
-    pref.numFeaturesToLoad = 1;
+    pref.featuresToLoad = features.data();
+    pref.numFeaturesToLoad = static_cast<u32>(features.size());
     pref.engine = sl::EngineType::eCustom;
     pref.engineVersion = "1.0.0";
     pref.projectId = "7d6c0a52-3f1e-4b8a-9c2d-5e0f8a1b2c3d";
     pref.renderAPI = sl::RenderAPI::eVulkan;
     const sl::Result r = api.init(pref, sl::kSDKVersion);
     if (r != sl::Result::eOk) {
-        std::fprintf(stderr, "SOTC DLSS: slInit (sl-ngx) failed (%d), super resolution "
-                             "unavailable (FSR 1)\n", static_cast<int>(r));
+        std::fprintf(stderr, "SOTC DLSS: slInit (sl-ngx) failed (%d), no DLSS (FSR 1) nor DLSS-G "
+                             "(FSR 3)\n", static_cast<int>(r));
         return false;
     }
     std::fprintf(stderr, "SOTC DLSS: sl-ngx loaded from %s\n", dir.c_str());
@@ -1072,9 +1087,8 @@ PFN_vkGetInstanceProcAddr LoadInterposer() {
         log_level = std::atoi(l);
     }
 #ifndef _WIN32
-    // FrameGen::WantStreamline() is false without Windows (no DLSS-G): super resolution only,
-    // through sl-ngx. Vulkan keeps the system loader (manual hooking).
-    loaded = sr_wanted && LoadSlNgx();
+    // Super resolution and DLSS-G through sl-ngx. Vulkan keeps the system loader (manual hooking).
+    loaded = LoadSlNgx();
     return nullptr;
 #else
     static std::wstring dir = [] {
@@ -1161,20 +1175,39 @@ DeviceRequirements GetDeviceRequirements(vk::Instance instance,
     sl::VulkanInfo info{};
     info.instance = static_cast<VkInstance>(instance);
     info.physicalDevice = static_cast<VkPhysicalDevice>(physical_device);
-    sl::FeatureRequirements req{};
-    const sl::Result set = api.set_vulkan_info(info);
-    const sl::Result asked =
-        set == sl::Result::eOk ? api.requirements(sl::kFeatureDLSS, req) : set;
-    if (asked != sl::Result::eOk) {
+    if (const sl::Result set = api.set_vulkan_info(info); set != sl::Result::eOk) {
         std::fprintf(stderr, "SOTC DLSS: NGX device requirements unavailable (%d)\n",
-                     static_cast<int>(asked));
+                     static_cast<int>(set));
         return out;
     }
-    out.extensions.assign(req.vkDeviceExtensions,
-                          req.vkDeviceExtensions + req.vkNumDeviceExtensions);
-    for (u32 i = 0; i < req.vkNumFeatures12; ++i) {
-        out.descriptor_indexing =
-            out.descriptor_indexing || std::strcmp(req.vkFeatures12[i], "descriptorIndexing") == 0;
+    // sl-ngx's presenter (not used: the port presents DLSS-G's frames) asks for these too.
+    static constexpr std::array<const char*, 7> kPresenterOnly = {
+        "VK_KHR_swapchain_maintenance1", "VK_KHR_present_id",    "VK_NV_low_latency2",
+        "VK_KHR_present_id2",            "VK_KHR_present_wait2", "VK_KHR_calibrated_timestamps",
+        "VK_EXT_present_timing"};
+    for (const sl::Feature feature : {sl::kFeatureDLSS, sl::kFeatureDLSS_G}) {
+        if ((feature == sl::kFeatureDLSS && !sr_wanted) ||
+            (feature == sl::kFeatureDLSS_G && !fg_wanted)) {
+            continue;
+        }
+        sl::FeatureRequirements req{};
+        if (const sl::Result r = api.requirements(feature, req); r != sl::Result::eOk) {
+            std::fprintf(stderr, "SOTC DLSS: NGX requirements of feature %u unavailable (%d)\n",
+                         static_cast<u32>(feature), static_cast<int>(r));
+            continue;
+        }
+        for (u32 i = 0; i < req.vkNumDeviceExtensions; ++i) {
+            const char* name = req.vkDeviceExtensions[i];
+            const auto same = [name](const char* other) { return std::strcmp(name, other) == 0; };
+            if (std::none_of(kPresenterOnly.begin(), kPresenterOnly.end(), same) &&
+                std::none_of(out.extensions.begin(), out.extensions.end(), same)) {
+                out.extensions.push_back(name);
+            }
+        }
+        for (u32 i = 0; i < req.vkNumFeatures12; ++i) {
+            out.descriptor_indexing = out.descriptor_indexing ||
+                                      std::strcmp(req.vkFeatures12[i], "descriptorIndexing") == 0;
+        }
     }
 #else
     (void)instance;
@@ -1230,6 +1263,22 @@ void OnDeviceCreated(const Instance& instance) {
         return;
     }
     const sl::Result dlssg = api.is_supported(sl::kFeatureDLSS_G, adapter);
+#ifndef _WIN32
+    // sotc: sl-ngx: NGX makes the frame (EvaluateFrameGen) and the port presents it as FSR 3's,
+    // 2x, without slDLSSGSetOptions, Reflex or PCL (those need sl-ngx's own presenter).
+    if (dlssg != sl::Result::eOk) {
+        std::fprintf(stderr, "SOTC DLSSG: DLSS frame generation not supported here (%d); it needs "
+                             "libnvidia-ngx-dlssg.so.* next to libsl_ngx.so (FSR 3 possible)\n",
+                     static_cast<int>(dlssg));
+        SotcStats::ov_fg_state.store(2, std::memory_order_relaxed);
+        return;
+    }
+    supported = true;
+    SotcStats::ov_fg_state.store(0, std::memory_order_relaxed);
+    std::fprintf(stderr, "SOTC DLSSG: DLSS frame generation available (sl-ngx, 2x, presented by "
+                         "the port, no Reflex)\n");
+    return;
+#endif
     const sl::Result reflex = api.is_supported(sl::kFeatureReflex, adapter);
     sl::FeatureRequirements req{};
     if (api.requirements(sl::kFeatureDLSS_G, req) == sl::Result::eOk) {
@@ -2355,7 +2404,7 @@ void NoInputs(u32 frame_id) {
 }
 
 void BeforePresent(u32 frame_id, vk::Rect2D rect, vk::Extent2D extent) {
-    if (!supported || frame_id >= kMaxFrames) {
+    if (!kStreamlinePresents || !supported || frame_id >= kMaxFrames) {
         return;
     }
     FrameSlot& f = frames[frame_id];
@@ -2455,7 +2504,7 @@ void BeforePresent(u32 frame_id, vk::Rect2D rect, vk::Extent2D extent) {
 }
 
 void AfterPresent(u32 frame_id) {
-    if (!supported || frame_id >= kMaxFrames) {
+    if (!kStreamlinePresents || !supported || frame_id >= kMaxFrames) {
         return;
     }
     const u32 index = frames[frame_id].index;
@@ -2506,7 +2555,7 @@ void AfterPresent(u32 frame_id) {
 }
 
 void Suspend() {
-    if (supported && fg_on) {
+    if (kStreamlinePresents && supported && fg_on) {
         SetOptions(false);
     }
     valid_streak = 0;
@@ -2538,6 +2587,96 @@ bool GetFrameInputs(u32 frame_id, FrameInputs& out) {
     out.depth_inverted = c.depthInverted == sl::Boolean::eTrue;
     out.reset = c.reset == sl::Boolean::eTrue;
     return true;
+}
+
+bool EvaluateFrameGen(vk::CommandBuffer cmdbuf, u32 frame_id, FgImage color, FgImage hudless,
+                      FgImage output, vk::Format format, u32 width, u32 height, bool reset) {
+#ifdef _WIN32
+    (void)cmdbuf, (void)frame_id, (void)color, (void)hudless, (void)output, (void)format;
+    (void)width, (void)height, (void)reset;
+    return false; // Streamline generates and presents DLSS-G's frames itself
+#else
+    if (!supported || frame_id >= kMaxFrames) {
+        return false;
+    }
+    FrameSlot& f = frames[frame_id];
+    sl::FrameToken* token = f.sl_valid && f.index != 0 ? Token(f.index) : nullptr;
+    if (!token) {
+        return false;
+    }
+    // A gap in the game frames (or a cut): NGX must not interpolate from its history.
+    if (reset && f.constants.reset != sl::Boolean::eTrue) {
+        f.constants.reset = sl::Boolean::eTrue;
+        api.set_constants(f.constants, *token, sl::ViewportHandle{0});
+    }
+    const auto resource = [](vk::Image image, vk::ImageView view, vk::Format fmt, u32 w, u32 h,
+                             vk::ImageLayout layout, VkImageUsageFlags usage) {
+        sl::Resource r{sl::ResourceType::eTex2d, static_cast<VkImage>(image), nullptr,
+                       static_cast<VkImageView>(view), static_cast<u32>(layout)};
+        r.width = w;
+        r.height = h;
+        r.nativeFormat = static_cast<u32>(fmt);
+        r.mipLevels = 1;
+        r.arrayLayers = 1;
+        r.flags = 0;
+        r.usage = usage;
+        return r;
+    };
+    constexpr VkImageUsageFlags kCopyUsage =
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    sl::Resource depth = resource(f.depth, f.depth_view, f.depth_format, f.width, f.height,
+                                  vk::ImageLayout::eShaderReadOnlyOptimal,
+                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                      VK_IMAGE_USAGE_SAMPLED_BIT);
+    depth.memory = f.depth_memory;
+    sl::Resource mvec = resource(f.mvec, f.mvec_view, f.mvec_format, f.width, f.height,
+                                 vk::ImageLayout::eShaderReadOnlyOptimal,
+                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+    mvec.memory = f.mvec_memory;
+    sl::Resource shown = resource(color.image, color.view, format, width, height,
+                                  vk::ImageLayout::eShaderReadOnlyOptimal, kCopyUsage);
+    sl::Resource no_hud = resource(hudless.image, hudless.view, format, width, height,
+                                   vk::ImageLayout::eShaderReadOnlyOptimal, kCopyUsage);
+    sl::Resource out = resource(output.image, output.view, format, width, height,
+                                vk::ImageLayout::eGeneral, kCopyUsage);
+    const sl::Extent render{0, 0, f.width, f.height};
+    const sl::Extent display{0, 0, width, height};
+    constexpr auto kLife = sl::ResourceLifecycle::eValidUntilEvaluate;
+    // NGX keeps the game frame's HUD where the frame with and without it differ; without a
+    // HUD-less frame the shown frame stands for both (the HUD moves with the scene).
+    sl::ResourceTag tags[] = {
+        {&depth, sl::kBufferTypeDepth, kLife, &render},
+        {&mvec, sl::kBufferTypeMotionVectors, kLife, &render},
+        {hudless.image ? &no_hud : &shown, sl::kBufferTypeHUDLessColor, kLife, &display},
+        {&out, sl::kBufferTypeScalingOutputColor, kLife, &display},
+        {&shown, sl::kBufferTypeScalingInputColor, kLife, &display},
+    };
+    const sl::ViewportHandle viewport{0};
+    const sl::BaseStructure* inputs[] = {&viewport, &tags[0], &tags[1], &tags[2], &tags[3], &tags[4]};
+    const u32 count = hudless.image ? 6 : 5;
+    auto* const sl_cmdbuf =
+        reinterpret_cast<sl::CommandBuffer*>(static_cast<VkCommandBuffer>(cmdbuf));
+    const sl::Result r = api.evaluate(sl::kFeatureDLSS_G, *token, inputs, count, sl_cmdbuf);
+    if (r != sl::Result::eOk) {
+        static u32 errors = 0;
+        if (errors++ < 5) {
+            std::fprintf(stderr, "SOTC DLSSG: frame generation (sl-ngx) failed (%d), %ux%u from "
+                                 "render %ux%u\n",
+                         static_cast<int>(r), width, height, f.width, f.height);
+        }
+        return false;
+    }
+    static bool reported = false;
+    if (!std::exchange(reported, true)) {
+        std::fprintf(stderr, "SOTC DLSSG: first generated frame (sl-ngx), %ux%u from render %ux%u, "
+                             "HUD %s\n",
+                     width, height, f.width, f.height,
+                     hudless.image ? "kept from the game frame" : "interpolated");
+    }
+    return true;
+#endif
 }
 
 } // namespace Vulkan::Dlssg

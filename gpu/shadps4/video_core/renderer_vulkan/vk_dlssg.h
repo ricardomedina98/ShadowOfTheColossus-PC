@@ -177,4 +177,18 @@ struct FrameInputs {
 /// Present thread: the inputs of presentation frame `frame_id`, false when it has none.
 bool GetFrameInputs(u32 frame_id, FrameInputs& out);
 
+/// An image of the frame generation copies (vk_fsrfg.cpp), with its view.
+struct FgImage {
+    vk::Image image;
+    vk::ImageView view;
+};
+
+/// sotc: Linux, DLSS-G through sl-ngx, present thread (FsrFg::Generate in FSR 3's place): records
+/// NGX's frame between the last game frame and presentation frame `frame_id` into `output`
+/// (storage, layout General). `color`: that frame as shown, `hudless`: the same without its HUD
+/// (or null), both `width` x `height` in `format`, layout ShaderReadOnlyOptimal. `reset`: no
+/// history (a gap or a cut). False when the frame has no inputs or NGX refused it.
+bool EvaluateFrameGen(vk::CommandBuffer cmdbuf, u32 frame_id, FgImage color, FgImage hudless,
+                      FgImage output, vk::Format format, u32 width, u32 height, bool reset);
+
 } // namespace Vulkan::Dlssg

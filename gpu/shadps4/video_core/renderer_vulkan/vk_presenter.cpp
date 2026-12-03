@@ -1145,7 +1145,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         FrameGen::TestTick();
         SotcFpsCap::TestTick();
         FsrFg::NoteGameFrame();
-        if (FrameGen::Current() == FrameGen::Mode::Fsr && PresentGenerated(frame)) {
+        // sotc: FSR 3, and DLSS-G on Linux (sl-ngx): the port presents the generated frame.
+        if (FrameGen::PresentsGenerated() && PresentGenerated(frame)) {
             // SOTC_FSRFG_ONLY_GENERATED=1: the game frames are not shown (checking the others).
             static const bool only_generated = [] {
                 const char* v = std::getenv("SOTC_FSRFG_ONLY_GENERATED");
@@ -1462,7 +1463,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                                     static_cast<u64>((tw2 - tw1) / 1000));
         }
         Dlssg::AfterPresent(frame->id);
-        if (FrameGen::Current() == FrameGen::Mode::Fsr) {
+        if (FrameGen::PresentsGenerated()) {
             FsrFg::NotePresent();
         }
         if (!presented) {
