@@ -409,6 +409,26 @@ SCREENS = [('1600x900', '16:9, 900p'), ('1920x1080', '16:9, 1080p'), ('2560x1440
            ('3840x1080', '32:9'), ('5120x1440', '32:9')]
 OUTPUTS = [('1280x720', ('1280 × 720 (16:9, 720p)', '1280 × 720 (16:9, 720p)'))] + [
     (size, (f"{size.replace('x', ' × ')} ({label})",) * 2) for size, label in SCREENS]
+def linux_ngx_dir():
+    """Linux DLSS (vk_dlssg.cpp, docs/sotc/DLSS-LINUX.md): the folder holding libsl_ngx.so (sl-ngx,
+    built by the player against NVIDIA's DLSS SDK) and NVIDIA's model libnvidia-ngx-dlss.so.*, as
+    bb-probe looks for it: SOTC_NGX_DIR, else ngx in the data folder, else bin/ngx. None without it
+    (and on Windows, where Streamline's DLLs come with the port)."""
+    if IS_WINDOWS:
+        return None
+    for folder in (os.environ.get('SOTC_NGX_DIR'), DATA_DIR / 'ngx', PORT_DIR / 'bin' / 'ngx'):
+        if not folder:
+            continue
+        folder = Path(folder)
+        try:
+            if (folder / 'libsl_ngx.so').is_file() and any(folder.glob('libnvidia-ngx-dlss.so.*')):
+                return folder
+        except OSError:
+            continue
+    return None
+
+
+LINUX_NGX_DIR = linux_ngx_dir()
 UPSCALERS = [('fsr1', ('FSR 1 (AMD, qualquer placa)', 'FSR 1 (AMD, any GPU)')),
              ('dlss', ('NVIDIA DLSS (experimental)', 'NVIDIA DLSS (experimental)')),
              # AMD FSR SDK 2.4 (bb-probe: SOTC_UPSCALER=fsr4, vk_fsr4.cpp): FSR 4.1 on Radeon RX
@@ -417,8 +437,10 @@ UPSCALERS = [('fsr1', ('FSR 1 (AMD, qualquer placa)', 'FSR 1 (AMD, any GPU)')),
                        'AMD FSR 4.1 (RX 6000+; FSR 3.1 on others, experimental)')),
              ('bilinear', ('Bilinear (simples)', 'Bilinear (plain)'))]
 if not IS_WINDOWS:  # AMD's SDK ships as Windows DLLs only (vk_fsr4.cpp); DLSS goes through
-    # NVIDIA Streamline, also Windows only (vk_dlssg.cpp, #513)
-    UPSCALERS = [upscaler for upscaler in UPSCALERS if upscaler[0] not in ('fsr4', 'dlss')]
+    # NVIDIA Streamline, also Windows only (#513), or on Linux through sl-ngx when the player put
+    # it with NVIDIA's model in the ngx folder (linux_ngx_dir)
+    UPSCALERS = [upscaler for upscaler in UPSCALERS
+                 if upscaler[0] != 'fsr4' and (upscaler[0] != 'dlss' or LINUX_NGX_DIR)]
 # Button icons in the game: the PlayStation prompts, or Xbox ones drawn for the port
 # (tools/make_button_icons.py, glyphs/xbox) put in place of the game's textures.
 BUTTON_ICONS = [('ps', ('PlayStation (do jogo)', 'PlayStation (the game\'s)')),
@@ -440,11 +462,14 @@ FRAMEGEN = [('off', ('Desligada', 'Off')),
             ('fsr', ('AMD FSR 3 (qualquer placa)', 'AMD FSR 3 (any GPU)'))]
 if not IS_WINDOWS:  # DLSS-G needs NVIDIA Streamline, Windows only (vk_dlssg.cpp): FSR 3 only (#513)
     FRAMEGEN = [mode for mode in FRAMEGEN if mode[0] not in ('auto', 'dlss')]
-# The frame generation help on Linux: DLSS and DLSS-G need NVIDIA's Windows DLLs (#513).
+# The frame generation help on Linux: DLSS-G needs NVIDIA's Windows DLLs (#513); DLSS super
+# resolution works there through sl-ngx (docs/sotc/DLSS-LINUX.md).
 def linux_fg_note():
     return '' if IS_WINDOWS else ' ' + _(
-        'No Linux só existe o FSR 3: DLSS e DLSS-G dependem das DLLs da NVIDIA, que só existem para Windows.',
-        "On Linux only FSR 3 is available: DLSS and DLSS-G depend on NVIDIA's DLLs, which exist for Windows only.")
+        'No Linux só existe o FSR 3: a DLSS-G depende do Streamline da NVIDIA, que só existe para Windows '
+        '(o DLSS de super resolução funciona com o sl-ngx, veja docs/sotc/DLSS-LINUX.md).',
+        "On Linux only FSR 3 is available: DLSS-G depends on NVIDIA's Streamline, which exists for Windows "
+        'only (DLSS super resolution works through sl-ngx, see docs/sotc/DLSS-LINUX.md).')
 # DLSS-G multi frame generation (SOTC_DLSSG_FRAMES / SOTC_DLSSG_MODE, Lucas-blip-png #314): the
 # card's limit applies (RTX 40: 2x).
 FG_MULT = [('2', ('2x (padrão)', '2x (default)')), ('3', ('3x (RTX 50)', '3x (RTX 50)')),
@@ -859,10 +884,11 @@ def load_settings():
         if 'SOTC_DLSSG=1' in extra:
             settings['framegen'] = 'auto'
             settings['extra_env'] = ' '.join(item for item in extra if item != 'SOTC_DLSSG=1')
-    if not IS_WINDOWS:  # settings brought from Windows: DLSS, DLSS-G and FSR 4 are Windows only (#513)
+    if not IS_WINDOWS:  # settings brought from Windows: DLSS-G and FSR 4 are Windows only (#513),
+        # DLSS needs sl-ngx in the ngx folder (linux_ngx_dir)
         if settings.get('framegen') in ('auto', 'dlss'):
             settings['framegen'] = 'fsr'
-        if settings.get('upscaler') in ('dlss', 'fsr4'):
+        if settings.get('upscaler') == 'fsr4' or (settings.get('upscaler') == 'dlss' and not LINUX_NGX_DIR):
             settings['upscaler'] = 'fsr1'
     return settings
 
@@ -1145,8 +1171,10 @@ def game_environment(s):
     # its own sizes.
     output = env['SOTC_OUTPUT_RES']
     upscaler = s.get('upscaler', 'fsr1')
-    if not IS_WINDOWS and upscaler in ('dlss', 'fsr4'):  # Windows DLLs only (#513)
-        upscaler = 'fsr1'
+    if not IS_WINDOWS and (upscaler == 'fsr4' or (upscaler == 'dlss' and not LINUX_NGX_DIR)):
+        upscaler = 'fsr1'  # Windows DLLs only (#513); DLSS on Linux needs sl-ngx (linux_ngx_dir)
+    if upscaler == 'dlss' and LINUX_NGX_DIR:
+        env['SOTC_NGX_DIR'] = str(LINUX_NGX_DIR)
     if upscaler in ('dlss', 'fsr4') and env['SOTC_NEO'] == '0':
         env['SOTC_RENDER_RES'] = dlss_render(output, s.get('dlss_mode'))
     elif output not in ('1280x720', '1920x1080') and env['SOTC_NEO'] == '0':
