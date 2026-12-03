@@ -360,6 +360,12 @@ bool WindowSDL::PollEvents() {
         }
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            // sotc: in the session log (LOG_INFO does not reach it), to tell a close request that
+            // never arrived from a quit that hangs.
+            if (is_open) {
+                std::fprintf(stderr, "SOTC: %s, quitting\n",
+                             event.type == SDL_EVENT_QUIT ? "quit event" : "window close requested");
+            }
             is_open = false;
             break;
         default:

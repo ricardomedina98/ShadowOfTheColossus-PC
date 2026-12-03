@@ -431,6 +431,7 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
             SDL_Delay(2);
         }
         LOG_INFO(Frontend, "Window closed by user");
+        std::fprintf(stderr, "SOTC: window thread leaving (saves, pipeline cache, exit)\n");
         // sotc: a save being written (a save directory mounted for writing) gets up to 5 s to
         // finish: quitting mid-write left a truncated save behind.
         if (runtime_savedata_mounted() > 0) {
