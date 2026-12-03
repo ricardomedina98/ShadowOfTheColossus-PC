@@ -122,6 +122,9 @@ Máquina: CachyOS, Ryzen 7 5700G, RTX 4070 12 GB, driver 620.73.04, monitor 2560
 
   O port é limitado pela CPU (`GpuCommandProcessor`): o DLSS ganha pouco em FPS e serve sobretudo à
   qualidade da imagem (antisserrilhado temporal estável). O DLAA custa quase o mesmo que o FSR 1 nativo.
+  Com build PGO + LTO, na mesma hora: DLSS Quality 50.5 FPS, FSR 1 47.6. Os valores absolutos
+  dependem da carga da máquina; compare só medições feitas juntas.
+- **Medidor F10:** `Upscaler: DLSS Quality 1664x936 -> 2560x1440` em verde, conferido numa captura.
 
 ---
 
@@ -215,4 +218,7 @@ Machine: CachyOS, Ryzen 7 5700G, RTX 4070 12 GB, driver 620.73.04, 2560x1440 mon
   | DLAA | 2560x1440 → 2560x1440 | 46.9 | 26 |
 
   The port is CPU-bound (`GpuCommandProcessor`): DLSS gains little in FPS and is mostly for image
-  quality (stable temporal anti-aliasing). DLAA costs about the same as native FSR 1.
+  quality (stable temporal anti-aliasing). DLAA costs about the same as native FSR 1. With a PGO + LTO
+  build, at the same time: DLSS Quality 50.5 FPS, FSR 1 47.6. The absolute values depend on the
+  machine's load; compare only runs made together.
+- **F10 overlay:** `Upscaler: DLSS Quality 1664x936 -> 2560x1440` in green, checked on a screenshot.
