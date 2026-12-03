@@ -33,6 +33,8 @@ Without a display (terminal, SSH) or with `--setup`, only this file applies.
 | `SOTC_NEO` | `1`: modo PS4 Pro / PS4 Pro mode |
 | `SOTC_OUTPUT_RES` | saída / output, ex. `2560x1440` (padrão / default `1920x1080`; o jogo renderiza em / renders at 1080p) |
 | `BB_FSR1` | `1`: FSR 1 para ampliar / to upscale (pelo `.ini` vem desligado / off by default here) |
+| `SOTC_UPSCALER` | `dlss`: NVIDIA DLSS em placas RTX, com o sl-ngx / on RTX cards, through sl-ngx ([DLSS-LINUX.md](DLSS-LINUX.md)) |
+| `SOTC_NGX_DIR` | pasta com / folder with `libsl_ngx.so` e / and `libnvidia-ngx-dlss.so.*` (padrão / default `bin/ngx`; o lançador usa / the launcher uses `~/.local/share/sotc-pc/ngx`) |
 | `BB_RCAS`, `BB_RCAS_ATTENUATION` | nitidez / sharpness: `BB_RCAS=0` desliga / off; atenuação `0` alta / high, `250` média / medium (padrão / default), `600` baixa / low |
 | `BB_FULLSCREEN` | `1`: tela cheia / fullscreen |
 | `BB_PRESENT_MODE` | `Mailbox` (padrão / default), `Fifo` (VSync), `Immediate` |
