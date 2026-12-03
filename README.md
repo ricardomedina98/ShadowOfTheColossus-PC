@@ -340,11 +340,12 @@ chmod +x SotC-PC-*-linux-x86_64.AppImage
 - Settings, saves and the logs live in `~/.local/share/sotc-pc/`. The `sotc.ini` options
   (resolution, FSR, fullscreen, language, 60 FPS, controls) are listed in
   [docs/sotc/LINUX.md](docs/sotc/LINUX.md); the launcher's settings take precedence over them.
-- **DLSS on NVIDIA RTX** (super resolution and DLAA): through [sl-ngx](https://github.com/Aurora-Viewer/sl-ngx),
-  which each player builds against NVIDIA's DLSS SDK (nothing of NVIDIA's comes with the port). The
-  launcher offers NVIDIA DLSS once `libsl_ngx.so` and `libnvidia-ngx-dlss.so.*` are in
-  `~/.local/share/sotc-pc/ngx/`. Steps, design and tests: [docs/sotc/DLSS-LINUX.md](docs/sotc/DLSS-LINUX.md).
-  DLSS-G frame generation is Windows only for now; FSR 3 frame generation works on Linux.
+- **DLSS and DLSS-G on NVIDIA RTX** (super resolution, DLAA and 2x frame generation): through
+  [sl-ngx](https://github.com/Aurora-Viewer/sl-ngx), which each player builds against NVIDIA's DLSS SDK
+  (nothing of NVIDIA's comes with the port). The launcher offers NVIDIA DLSS once `libsl_ngx.so` and
+  `libnvidia-ngx-dlss.so.*` are in `~/.local/share/sotc-pc/ngx/`, and DLSS-G with
+  `libnvidia-ngx-dlssg.so.*` there too. Steps, design and tests: [docs/sotc/DLSS-LINUX.md](docs/sotc/DLSS-LINUX.md).
+  FSR 3 frame generation works on any GPU.
 - Building and making the AppImage: [Building](#building).
 
 ---
