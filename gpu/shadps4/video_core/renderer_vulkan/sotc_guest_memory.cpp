@@ -18,6 +18,19 @@ extern "C" const unsigned char* runtime_memory_backing_view(uint64_t* size);
 
 namespace Vulkan::SotcGuestMemory {
 
+std::mutex& ImportBindMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+bool SerializeImportAndBind() {
+    static const bool on = [] {
+        const char* v = std::getenv("SOTC_PC_MEMORY_SERIAL");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+
 namespace {
 
 constexpr u64 kChunk = 64ULL << 20;
@@ -41,6 +54,10 @@ bool g_enabled{};
 
 bool Import(Chunk& chunk, u64 index) {
     const vk::Device device = g_instance->GetDevice();
+    std::unique_lock serial{ImportBindMutex(), std::defer_lock};
+    if (SerializeImportAndBind()) {
+        serial.lock();
+    }
     const u64 size = std::min(kChunk, g_size - index * kChunk);
     const vk::ImportMemoryHostPointerInfoEXT import_info{
         .handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,

@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
@@ -21,6 +23,14 @@ struct Buffer;
 }
 
 namespace Vulkan::SotcGuestMemory {
+
+/// sotc: held around each host-memory import (vkAllocateMemory of a game memory chunk) and around
+/// the buffer cache's vkQueueBindSparse. On the NVIDIA Linux driver (620.73.04) a sparse bind
+/// issued while the importer thread imported a chunk now and then never completed: the next
+/// graphics submit waits for it and the game stopped ~8 s after start (1 launch in ~17 with
+/// SOTC_PC_MEMORY_PREIMPORT). SOTC_PC_MEMORY_SERIAL=0: no serialization.
+std::mutex& ImportBindMutex();
+bool SerializeImportAndBind();
 
 /// After the device exists (Rasterizer): on with the extension, the backing view found later.
 void Init(const Instance& instance);

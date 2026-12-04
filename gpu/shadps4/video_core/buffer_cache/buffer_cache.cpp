@@ -3496,6 +3496,11 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     info.AddWait(signal_sema, signal_tick);
     // Queue access is serialized by submit_mutex, which the scheduler no longer holds here.
     std::scoped_lock lk{Vulkan::Scheduler::submit_mutex};
+    // sotc: never while a game memory chunk is being imported (SotcGuestMemory::ImportBindMutex).
+    std::unique_lock serial{Vulkan::SotcGuestMemory::ImportBindMutex(), std::defer_lock};
+    if (Vulkan::SotcGuestMemory::SerializeImportAndBind()) {
+        serial.lock();
+    }
     const auto bind_start = std::chrono::steady_clock::now();
     auto submit_result = instance.GetGraphicsQueue().bindSparse(sparse_info);
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
