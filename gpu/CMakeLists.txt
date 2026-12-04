@@ -167,12 +167,6 @@ add_library(bbgpu ${BBGPU_KIND} ${VIDEO_CORE} ${RECOMPILER} ${COMMON} ${SHIM_SOU
     shadps4/core/libraries/kernel/equeue.cpp ${AVPLAYER}
     shadps4/core/libraries/videodec/video_utils.cpp)
 add_dependencies(bbgpu host_shaders)
-# sotc (Linux): libbbgpu.so is linked into bb-probe and loaded at start, never dlopened, so its
-# thread_locals can use the initial-exec TLS model: an fs-relative access instead of a
-# __tls_get_addr call (the texture cache lock's owner token, the per-thread stats, ...).
-if (NOT WIN32)
-    target_compile_options(bbgpu PRIVATE -ftls-model=initial-exec)
-endif()
 # In-game settings menu: Dear ImGui (third_party/imgui, MIT) with its Vulkan backend, and an
 # embedded Cyrillic font (third_party/fonts).
 target_sources(bbgpu PRIVATE third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
