@@ -59,6 +59,9 @@ inline const bool kFastBind = [] {
 // output sizes (width << 16 | height, vk_dlssg.cpp's Upscale for DLSS), and whether DLSS was asked
 // for but is unavailable (no NVIDIA card, sl-ngx missing on Linux).
 inline std::atomic<const char*> ov_upscaler{nullptr};
+// sotc: texture cache lock: asymmetric barriers run by the threads that are not its owner
+// (membarrier on Linux, FlushProcessWriteBuffers on Windows), for the SOTC sys line.
+inline std::atomic<uint64_t> sys_tc_barriers{0};
 inline std::atomic<uint32_t> ov_upscale_in{0};
 inline std::atomic<uint32_t> ov_upscale_out{0};
 inline std::atomic<bool> ov_dlss_missing{false};

@@ -1264,7 +1264,7 @@ void VideoOutDriver::Flip(const Request& req) {
                              double(SotcStats::render_breaks.exchange(0)) / flips);
                 std::fprintf(stderr,
                              "SOTC sys/frame: protects %.0f (%.0f writable, %.0f KB), "
-                             "texture cache locks %.0f (%.0f contended, %.3f ms waiting), vk allocs %.1f, frees %.1f; protects from images %.0f, "
+                             "texture cache locks %.0f (%.0f contended, %.3f ms waiting, %.1f barriers), vk allocs %.1f, frees %.1f; protects from images %.0f, "
                              "buffers %.0f; invalidated KB: map %.0f, mprotect %.0f, hle %.0f, "
                              "all %.0f\n",
                              double(SotcStats::sys_protects.exchange(0)) / flips,
@@ -1273,6 +1273,7 @@ void VideoOutDriver::Flip(const Request& req) {
                              double(SotcStats::sys_tc_locks.exchange(0)) / flips,
                              double(SotcStats::sys_tc_contended.exchange(0)) / flips,
                              SotcStats::sys_tc_wait_ns.exchange(0) / 1e6 / flips,
+                             double(SotcStats::sys_tc_barriers.exchange(0)) / flips,
                              double(SotcStats::sys_vk_allocs.exchange(0)) / flips,
                              double(SotcStats::sys_vk_frees.exchange(0)) / flips,
                              double(SotcStats::sys_protect_src[0].exchange(0)) / flips,

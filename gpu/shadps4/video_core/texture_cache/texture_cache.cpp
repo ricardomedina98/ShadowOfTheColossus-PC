@@ -10,6 +10,11 @@
 #include "common/path_util.h"
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <linux/membarrier.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 #include <xxhash.h>
 
@@ -44,10 +49,45 @@ extern "C" void runtime_write_fault_dump(uintptr_t start, uint64_t size) __attri
 namespace VideoCore {
 
 void ReentrantMutex::AsymmetricBarrier() {
+    if (SotcStats::kCmdStats) {
+        SotcStats::sys_tc_barriers.fetch_add(1, std::memory_order_relaxed);
+    }
 #ifdef _WIN32
     FlushProcessWriteBuffers();
 #else
+    if (LightOwnerFence()) {
+        // Every running thread of the process executes a full barrier before this returns.
+        if (syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0) != 0) {
+            std::fprintf(stderr, "SOTC TC: membarrier failed (%d), stopping\n", errno);
+            std::abort(); // the owner skipped its fence: no safe way on
+        }
+        return;
+    }
     std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
+}
+
+bool ReentrantMutex::LightOwnerFence() {
+#ifdef _WIN32
+    return true;
+#else
+    static const bool light = [] {
+        const char* v = std::getenv("SOTC_TC_MEMBARRIER");
+        if (v && v[0] == '0') {
+            std::fprintf(stderr, "SOTC TC: texture cache lock with a full fence on both sides "
+                                 "(SOTC_TC_MEMBARRIER=0)\n");
+            return false;
+        }
+        const long cmds = syscall(__NR_membarrier, MEMBARRIER_CMD_QUERY, 0, 0);
+        const bool ok = cmds > 0 && (cmds & MEMBARRIER_CMD_PRIVATE_EXPEDITED) &&
+                        syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0) == 0;
+        std::fprintf(stderr, ok ? "SOTC TC: texture cache lock: membarrier on the waiting side, no "
+                                  "fence on the owner's\n"
+                                : "SOTC TC: no membarrier, texture cache lock with a full fence on "
+                                  "both sides\n");
+        return ok;
+    }();
+    return light;
 #endif
 }
 

@@ -66,11 +66,18 @@ inline u32 MipTailMode() {
 /// asymmetric barrier (FlushProcessWriteBuffers) before waiting for the command processor to
 /// leave: either its store of fast_held is visible to them after the barrier, or its following
 /// load of slow_wants sees theirs. SOTC_TC_BIASED=0: every thread takes the spinlock.
+///
+/// sotc (Linux): the asymmetric barrier is membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED), the
+/// equivalent of FlushProcessWriteBuffers, so the owner's side needs only a compiler fence as on
+/// Windows. Before, Linux used a full fence on both sides: an mfence per hold on the draw thread,
+/// which waits for its pending stores (~1.8 ms per frame in the heavy desert scene, Ryzen 7
+/// 5700G). Without membarrier, or with SOTC_TC_MEMBARRIER=0, both sides keep the full fence.
 class alignas(64) ReentrantMutex {
 public:
     /// Makes the calling thread the biased owner (once).
     void SetFastThread() {
         if (!fast_token.load(std::memory_order_relaxed) && Biased() && !HeldByThisThread()) {
+            fast_light = LightOwnerFence(); // before the biased path starts
             // Under the spinlock: a thread holding it read fast_token as null and skipped the
             // announcement, so the biased path must not start before it leaves.
             RawLock();
@@ -161,8 +168,13 @@ private:
         static thread_local char token;
         return &token;
     }
-    /// FlushProcessWriteBuffers on Windows, a full fence elsewhere (texture_cache.cpp).
+    /// FlushProcessWriteBuffers on Windows; on Linux membarrier(PRIVATE_EXPEDITED) when
+    /// LightOwnerFence(), else a full fence (texture_cache.cpp).
     static void AsymmetricBarrier();
+    /// sotc: the asymmetric barrier makes the owner's fence unnecessary: always on Windows; on
+    /// Linux when membarrier(PRIVATE_EXPEDITED) registered (once, on first call) and
+    /// SOTC_TC_MEMBARRIER is not 0. Same answer for every caller and thread.
+    static bool LightOwnerFence();
     static void Pause(u32& spins) {
         if (++spins < 4096) {
             __builtin_ia32_pause();
@@ -175,7 +187,11 @@ private:
 #ifdef _WIN32
         std::atomic_signal_fence(std::memory_order_seq_cst); // the barrier is on the other side
 #else
-        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (fast_light) {
+            std::atomic_signal_fence(std::memory_order_seq_cst); // membarrier on the other side
+        } else {
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+        }
 #endif
         if (slow_wants.load(std::memory_order_acquire) == 0) {
             return true;
@@ -230,6 +246,7 @@ private:
     std::atomic<const void*> owner{nullptr};
     u32 depth = 0;
     Mode mode = Mode::Fast;
+    bool fast_light = false; ///< LightOwnerFence() for the biased owner (written before it starts)
     alignas(64) std::atomic<u32> fast_held{0}; ///< the biased owner holds it (written by it only)
 };
 
