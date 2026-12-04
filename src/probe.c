@@ -29,6 +29,7 @@
 #include <fcntl.h>
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <link.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sched.h>
@@ -2174,6 +2175,22 @@ static void write_hex(char *out, uint64_t v) {
     const char digits[] = "0123456789abcdef";
     for (int i = 0; i < 16; ++i) out[i] = digits[(v >> (60 - i * 4)) & 15];
 }
+/* sotc: executable ranges of the objects loaded at start (bb-probe, libbbgpu.so, libc...), for
+ * the stack scan of dump_frames. Filled before the dump handler is installed. */
+static struct { uintptr_t lo, hi; } exec_ranges[64];
+static int exec_range_count;
+static int note_exec_ranges(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size; (void)data;
+    for (int i=0; i<info->dlpi_phnum && exec_range_count<64; ++i) {
+        const ElfW(Phdr) *ph=&info->dlpi_phdr[i];
+        if (ph->p_type==PT_LOAD && (ph->p_flags & PF_X)) {
+            exec_ranges[exec_range_count].lo=info->dlpi_addr+ph->p_vaddr;
+            exec_ranges[exec_range_count].hi=info->dlpi_addr+ph->p_vaddr+ph->p_memsz;
+            ++exec_range_count;
+        }
+    }
+    return 0;
+}
 static void dump_frames(ucontext_t *uc) {
     char line[] = "  tid=0000000000000000 rip=0000000000000000 image-relative=0000000000000000 host-relative=0000000000000000\n";
     uintptr_t rip=(uintptr_t)uc->uc_mcontext.gregs[REG_RIP], rbp=(uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
@@ -2190,6 +2207,28 @@ static void dump_frames(ucontext_t *uc) {
         if (!rbp || process_vm_readv(getpid(),&local,1,&remote,1,0)!=(ssize_t)sizeof(frame)) break;
         if (frame[0]<=rbp) break;
         rbp=frame[0]; rip=frame[1];
+    }
+    /* sotc: return-address candidates on the stack: a thread blocked inside libc (no frame
+     * pointers) stops the walk above at its first frame, which hides who waits. Words of the
+     * top 32 KiB of the stack that point into executable code, at most 40. */
+    char scan[]="  tid=0000000000000000 stack=0000000000000000\n";
+    write_hex(scan+6,tid);
+    uintptr_t words[512];
+    const uintptr_t rsp=(uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+    int shown=0;
+    for (int chunk=0; chunk<8 && shown<40; ++chunk) {
+        struct iovec local={words,sizeof(words)}, remote={(void *)(rsp+chunk*sizeof(words)),sizeof(words)};
+        const ssize_t got=process_vm_readv(getpid(),&local,1,&remote,1,0);
+        if (got<=0) break;
+        for (size_t w=0; w<(size_t)got/sizeof(uintptr_t) && shown<40; ++w)
+            for (int r=0; r<exec_range_count; ++r)
+                if (words[w]>=exec_ranges[r].lo && words[w]<exec_ranges[r].hi) {
+                    write_hex(scan+29,words[w]);
+                    { ssize_t written_=write(2,scan,sizeof(scan)-1); (void)written_; }
+                    ++shown;
+                    break;
+                }
+        if ((size_t)got<sizeof(words)) break;
     }
 }
 static void thread_dump(int sig, siginfo_t *info, void *context) { (void)sig; (void)info; dump_frames(context); }
@@ -2408,6 +2447,7 @@ int main(int argc, char **argv) {
     sigemptyset(&trap_action.sa_mask); sigaction(SIGTRAP, &trap_action, NULL);
     Dl_info self_info;
     if (dladdr((void *)main,&self_info)) exe_base=(uintptr_t)self_info.dli_fbase;
+    dl_iterate_phdr(note_exec_ranges,NULL);
     struct sigaction dump = {0}; dump.sa_sigaction = thread_dump; dump.sa_flags = SA_SIGINFO|SA_RESTART;
     sigemptyset(&dump.sa_mask); sigaction(SIGUSR2, &dump, NULL);
     struct sigaction alarm_action = {0}; alarm_action.sa_sigaction = watchdog; alarm_action.sa_flags = SA_SIGINFO;
