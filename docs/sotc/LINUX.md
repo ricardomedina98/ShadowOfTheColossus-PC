@@ -35,6 +35,8 @@ Without a display (terminal, SSH) or with `--setup`, only this file applies.
 | `BB_FSR1` | `1`: FSR 1 para ampliar / to upscale (pelo `.ini` vem desligado / off by default here) |
 | `SOTC_UPSCALER` | `dlss`: NVIDIA DLSS em placas RTX, com o sl-ngx / on RTX cards, through sl-ngx ([DLSS-LINUX.md](DLSS-LINUX.md)) |
 | `SOTC_NGX_DIR` | pasta com / folder with `libsl_ngx.so` e / and `libnvidia-ngx-dlss.so.*` (padrão / default `bin/ngx`; o lançador usa / the launcher uses `~/.local/share/sotc-pc/ngx`) |
+| `SOTC_TC_MEMBARRIER` | `0`: trava do cache de texturas com barreira completa (antes de [DESEMPENHO-LINUX.md](DESEMPENHO-LINUX.md)) / texture cache lock with a full fence (before) |
+| `SOTC_PC_MEMORY_SERIAL` | `0`: importação da memória do jogo sem serializar com os binds esparsos (travava ~1 em 12-18 inicializações) / game memory import not serialized with sparse binds (hung ~1 in 12-18 launches) |
 | `BB_RCAS`, `BB_RCAS_ATTENUATION` | nitidez / sharpness: `BB_RCAS=0` desliga / off; atenuação `0` alta / high, `250` média / medium (padrão / default), `600` baixa / low |
 | `BB_FULLSCREEN` | `1`: tela cheia / fullscreen |
 | `BB_PRESENT_MODE` | `Mailbox` (padrão / default), `Fifo` (VSync), `Immediate` |
