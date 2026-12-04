@@ -3499,6 +3499,15 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     const auto bind_start = std::chrono::steady_clock::now();
     auto submit_result = instance.GetGraphicsQueue().bindSparse(sparse_info);
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    // sotc: the next graphics submit waits for signal_tick: a failed bind never signals it and
+    // the GPU queue stops for good (start-up hangs on Linux, docs: SOTC_PC_MEMORY preimport).
+    SotcStats::bind_semaphore.store(static_cast<VkSemaphore>(signal_sema), std::memory_order_relaxed);
+    SotcStats::bind_last_tick.store(signal_tick, std::memory_order_relaxed);
+    if (submit_result != vk::Result::eSuccess) {
+        std::fprintf(stderr, "SOTC: vkQueueBindSparse failed (%s), %zu arenas, signal tick %llu\n",
+                     vk::to_string(submit_result).c_str(), pending_binds.size(),
+                     static_cast<unsigned long long>(signal_tick));
+    }
     // sotc: a bind of many ranges (an arena migration rebinds all of them) can take long.
     if (const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - bind_start)

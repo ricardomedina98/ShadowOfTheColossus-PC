@@ -246,12 +246,22 @@ void Semaphore::Wait(u64 tick) {
         if (result == vk::Result::eTimeout) {
             const auto [counter_result, counter] =
                 instance.GetDevice().getSemaphoreCounterValue(*semaphore);
+            // sotc: and where the buffer cache's sparse binds are (a graphics submit waits for them).
+            u64 bind_counter = 0;
+            if (void* bind = SotcStats::bind_semaphore.load(std::memory_order_relaxed)) {
+                bind_counter = instance.GetDevice()
+                                   .getSemaphoreCounterValue(vk::Semaphore{static_cast<VkSemaphore>(bind)})
+                                   .value;
+            }
             std::fprintf(stderr,
                          "SOTC GPU wait: tick %llu not reached after %us; semaphore at %llu, "
-                         "current tick %llu\n",
+                         "current tick %llu; sparse binds at %llu of %llu\n",
                          static_cast<unsigned long long>(tick), (waited + 1) * 5,
                          static_cast<unsigned long long>(counter),
-                         static_cast<unsigned long long>(CurrentTick()));
+                         static_cast<unsigned long long>(CurrentTick()),
+                         static_cast<unsigned long long>(bind_counter),
+                         static_cast<unsigned long long>(
+                             SotcStats::bind_last_tick.load(std::memory_order_relaxed)));
             continue;
         }
         if (result == vk::Result::eErrorDeviceLost) {

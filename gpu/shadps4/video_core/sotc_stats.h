@@ -62,6 +62,10 @@ inline std::atomic<const char*> ov_upscaler{nullptr};
 // sotc: texture cache lock: asymmetric barriers run by the threads that are not its owner
 // (membarrier on Linux, FlushProcessWriteBuffers on Windows), for the SOTC sys line.
 inline std::atomic<uint64_t> sys_tc_barriers{0};
+// sotc: the buffer cache's sparse binds (BufferCache::SubmitPendingArenaBinds): their timeline
+// semaphore (a VkSemaphore) and the last value a bind signals, for the "GPU wait" hang report.
+inline std::atomic<void*> bind_semaphore{nullptr};
+inline std::atomic<uint64_t> bind_last_tick{0};
 inline std::atomic<uint32_t> ov_upscale_in{0};
 inline std::atomic<uint32_t> ov_upscale_out{0};
 inline std::atomic<bool> ov_dlss_missing{false};
